@@ -1,0 +1,17 @@
+dynamic 2
+
+16:37:10 [INFO] [Grid dynamic2] tau=0.03s -> TP:3075 FP:1743 FN:1682 F1:0.6423
+16:42:42 [INFO] [Grid dynamic2] tau=0.05s -> TP:3370 FP:2672 FN:1387 F1:0.6241
+16:47:59 [INFO] [Grid dynamic2] tau=0.08s -> TP:3668 FP:4230 FN:1089 F1:0.5797                                                                                   
+
+16:47:59 [INFO] Grid search completata. Vincitore: tau=0.03s (F1: 0.6423)
+16:47:59 [INFO] --- RISULTATI FINALI (DYNAMIC2) ---
+16:47:59 [INFO] TP: 3075 | FP: 1743 | FN: 1682 | TN: 54534
+16:47:59 [INFO] Precision: 0.6382 | Recall: 0.6464 | F1: 0.6423
+
+
+dynamic 4
+
+[INFO] [Grid dynamic4] tau=0.03s -> TP:2940 FP:1408 FN:1817 TN:54869 F1:0.6458
+[INFO] [Grid dynamic4] tau=0.05s -> TP:3159 FP:2033 FN:1598 TN:54244 F1:0.6350
+[INFO] [Grid dynamic4] tau=0.08s -> TP:3482 FP:3085 FN:1275 TN:53192 F1:0.6150 
