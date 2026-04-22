@@ -1,0 +1,298 @@
+# ==========================================
+# GLOBAL SETTINGS
+# ==========================================
+# experiment_mode: "single" -> run 1 experiment with the parameters from single_run
+#                  "batch"  -> run all combinations from batch_run (Cartesian product)
+experiment_mode: "single"
+
+# active_model: which quantile regressor to use
+#   "xgb"      -> XGBoost         (GPU, ~5 min/375 models, stable, recommended for production)
+#   "qrf"      -> Random Forest   (CPU, ~10 min/375 models, native quantile)
+#   "lgbm"     -> LightGBM        (CPU, ~3-5 min/375 models, often faster than XGB on CPU)
+#   "tabpfn"   -> TabPFN          (GPU, ~45 min training + ~8 h inference, in-context learning)
+#   "tabicl"   -> TabICLv2        (GPU auto, ~mins training + ~45 min inference, zero-shot foundation model)
+#   "realmlp"  -> RealMLP_TD      (GPU, ~3-4 h/375 models, large pytabkit network)
+#   "realmlp_s"-> RealMLP_TD_S    (GPU, ~1-2 h/375 models, small pytabkit network)
+active_model: "qrf"
+
+directories:
+  val_data: "chico_calib_extraction.pkl"   # calibration dataset (~433 MB, ~8400 clips)
+  test_data: "chico_extraction.pkl"        # test dataset (~879 MB, ~61034 clips)
+  results_base: "results"                  # output folder for experiments
+
+model_params:
+  n_joints: 15          # fixed: 15 CHICO joints
+  random_state: 42      # global seed for reproducibility
+  k_neighbors: 6000     # KNN neighbours for torch.cdist (used only if use_knn_matrices: true)
+
+
+# ==========================================
+# COLLISION TUNING (Dynamic vs Standard Method)
+# ==========================================
+collision_tuning:
+  # Collision detection method for Phase 3.5 (validation) and Phase 5 (test).
+  #
+  # mode: "standard"  -> Fixed conformal ellipsoids (Stage 1 only). No motion.
+  #                      Fast, reference baseline.
+  #
+  #        "dynamic"  -> Cylinders inflated via soft-clipping (Catoni-Giulini):
+  #                      m_t = m_base + tau * V_rel
+  #                      R_soft = m_t * tanh(R_cp / m_t)
+  #                      Grid search over m_bases x taus.
+  #
+  #        "dynamic2" -> Like dynamic but with binary directional gate:
+  #                      inflate ONLY if v_rel * d_vec > 0 (approach detected).
+  #                      m_base = 0 fixed. Grid search over taus.
+  #
+  #        "dynamic3" -> Continuous soft-gating (combines dynamic + dynamic2):
+  #                      cos_theta = (v_rel * d_vec) / (|v_rel| |d_vec|)  ∈ [0,1]
+  #                      m_t = (m_base + tau * V_rel) * cos_theta
+  #                      R_soft = m_t * tanh(R_cp / m_t)
+  #                      Inflation proportional to the approach angle:
+  #                        cos_theta=1 -> direct approach -> maximum R_soft
+  #                        cos_theta=0 -> perpendicular/diverging -> R_soft=0
+  #                      Grid search over m_bases x taus.
+  #
+  #        "dynamic4" -> Hemispherical mapping + scaled tanh (no m_base):
+  #                      cos_theta = (v_rel * d_vec) / (|v_rel| |d_vec|)  ∈ [-1, 1]
+  #                      m_t    = tau * V_rel * (1 + cos_theta) / 2       ∈ [0, tau*V_rel]
+  #                      R_soft = m_t * tanh(tanh_k * R_cp / m_t)
+  #                      Boundary behaviour:
+  #                        cos=+1 (direct approach): m_t = tau*V_rel  (max)
+  #                        cos= 0 (perpendicular):   m_t = tau*V_rel/2 (half)
+  #                        cos=-1 (direct divergence): m_t = 0 (off)
+  #                      Grid search over taus; m_bases ignored; tanh_k fixed shape parameter.
+  #
+  #        "dynamic4_boost" -> Dynamic4 + adaptive boost on conformal uncertainty:
+  #                      tau_effettivo = tau_base * (1 + boost_factor * U_cp / U_cp_medio)
+  #                      If conformal alarm and U_cp > median, increases tau by boost_factor.
+  #                      Grid search over tau_bases x boost_factors.
+  #
+  #        "dynamic4_no_conf" -> ABLATION: dynamic4 without Stage 1 (conformal alarm).
+  #                      Always inflates cylinders with the hemispherical formula, ignoring the alarm.
+  #                      Isolates the kinematic contribution (tau, V_rel, cos_theta) from conformal.
+  #                      Same tau grid as dynamic4 for direct comparison.
+  #
+  mode: "dynamic4_no_conf"
+
+
+  # m_bases [metres]: base margin for the physical threshold.
+  #   Used by: dynamic, dynamic3. IGNORED by: standard, dynamic2, dynamic4, dynamic4_boost.
+  m_bases: [0.03, 0.05]
+
+  # taus [seconds]: relative-velocity gain for dynamic expansion.
+  #   Used by: dynamic, dynamic2, dynamic3, dynamic4.
+  #   Suggested values: [0.03, 0.05, 0.07, 0.10, 0.15, 0.20]
+  taus: [0.03, 0.07, 0.15]
+
+  # tau_bases [seconds]: baseline velocity gain for dynamic4_boost.
+  #   Used only by: dynamic4_boost.
+  #   Suggested values: [0.05, 0.08, 0.12]
+  tau_bases: [0.05, 0.08]
+
+  # boost_factors [dimensionless]: uncertainty boost multiplier (dynamic4_boost).
+  #   boost_factor = 0   -> equivalent to pure dynamic4
+  #   boost_factor = 0.5 -> if U_cp = 2*U_median, tau becomes 1.5*tau_base
+  #   boost_factor = 1.0 -> if U_cp = 2*U_median, tau becomes 2*tau_base
+  boost_factors: [0.3, 0.5, 0.8]
+
+  # tanh_k: scale factor for the scaled tanh in dynamic4.
+  #   R_soft = m_t * tanh(tanh_k * R_cp / m_t)  -> R_soft <= tanh_k * R_cp
+  #   k=1.0 -> standard saturation (R_soft <= R_cp)
+  #   k=1.5 -> saturates faster, R_soft up to 1.5*R_cp
+  #   Not part of the grid search: it is a fixed kernel shape parameter.
+  tanh_k: 1.5
+
+# ==========================================
+# PIPELINE PHASE FLAGS
+# ==========================================
+pipeline_flags:
+  # skip_test_inference: true  -> run only Phases 1+2+2.5+3+3.5 (train+val FCL, skip test set)
+  #                      false -> full pipeline including test-set inference
+  skip_test_inference: false
+
+  # collision_only: true  -> skip training/inference, re-run only Phase 5 (FCL on existing bundle)
+  #                 false -> full pipeline
+  collision_only: true
+
+  # test_bundle_path: path to the .pkl bundle saved by a previous run
+  #   (used only with collision_only: true; leave "" to auto-detect inside exp_dir)
+  test_bundle_path: ""
+
+# ==========================================
+# SINGLE-RUN MODE (Quick tests and debugging)
+# ==========================================
+single_run:
+  ablation:
+    # use_knn_matrices: true  -> use KNN distances as extra features (requires BallTree)
+    #                   false -> direct joint-robot distances only (faster)
+    use_knn_matrices: false
+
+    # use_velocity_features: true  -> KNN features = 38D (15 dist + 15 human vel + 8 robot vel)
+    #                        false -> KNN features = 15D (distances only, compatible with older workspaces)
+    # NOTE: changing this value generates a separate workspace (offline_workspace_vel.pkl
+    # or offline_workspace.pkl). If the workspace does not exist it is recomputed automatically.
+    use_velocity_features: false
+
+    # temporal_strategy: "per_horizon" -> 1 model per (joint, horizon) = 375 models total
+    #                    "constant"    -> use covariance at h=25 for all horizons
+    temporal_strategy: "per_horizon"
+
+    # use_distances: true  -> include scaled KNN features as regressor input
+    use_distances: true
+
+    # use_time_feature: true -> include h/25 (normalised horizon) as a feature
+    use_time_feature: true
+
+    # past_window: number of past scores to include as features (lookback)
+    #   typical values: 2, 5, 10, 25
+    past_window: 3
+
+  # --- QRF (Quantile Random Forest) ---
+  # alpha: non-coverage level -> trained quantile = 1-alpha
+  #   e.g. alpha=0.9 -> predicts the 90th percentile of NC scores
+  # n_estimators: number of trees (15-50 for quick tests, 100-500 for production)
+  # max_depth: maximum tree depth (typically 3-6)
+  qrf:
+    alpha: 0.9
+    n_estimators: 15
+    max_depth: 3
+
+  # --- XGBoost ---
+  # alpha, n_estimators, max_depth: see QRF
+  # learning_rate: step size (typically 0.05-0.3)
+  # subsample: sample fraction per tree (0.5-1.0)
+  # colsample_bytree: feature fraction per tree (0.5-1.0)
+  # min_child_weight: minimum leaf node weight (regularisation, 1-10)
+  # device: "cuda" -> XGBoost GPU, "cpu" -> CPU
+  xgb:
+    alpha: 0.9
+    n_estimators: 200
+    max_depth: 3
+    learning_rate: 0.1
+    subsample: 0.8
+    colsample_bytree: 0.9
+    min_child_weight: 3
+    device: "cuda"
+
+  # --- TabPFN (in-context learning, no classical training) ---
+  # alpha: see QRF
+  # device: "cuda" / "cpu"
+  # subsample_size: max training samples passed as context (practical limit 2000-8000)
+  #   with >8000 samples -> CUDA OOM on 16 GB VRAM; safe default: 2000-4000
+  # predict_batch_size: splits the test set into batches to avoid OOM
+  #   with 61k samples and N_train=4000 -> use 2000-7000
+  tabpfn:
+    alpha: 0.1
+    device: "cuda"
+    subsample_size: 200
+    predict_batch_size: 7000
+
+  # --- TabICLv2 (zero-shot foundation model) ---
+  # alpha: see QRF
+  # device: null -> auto-detect GPU (recommended); "cuda" / "cpu" to force
+  # predict_batch_size: test-set inference batch (TabICLv2 handles larger batches than TabPFN)
+  #   Checkpoint is downloaded from HuggingFace (jingang/TabICL) on first use.
+  # subsample_size: training samples used as context (0 = use all, ~7980 for CHICO)
+  #   Reduces inference time ~linearly with N_train (attention is O(N_train x N_batch_test))
+  #   Estimated speedup: 2000->~3x, 4000->~2x, 0 (all)->baseline ~45 min
+  #   Recommended minimum: 1000 (below 300 quality degrades significantly)
+  tabicl:
+    alpha: 0.9
+    device: null
+    predict_batch_size: 25000
+    subsample_size: 4000   # 0 = use the full calibration set (recommended for production)
+
+  # --- LightGBM ---
+  # alpha, learning_rate: see XGB
+  # n_estimators: number of boosting rounds
+  # num_leaves: tree complexity (31=default, 63=more expressive, 127=very expressive)
+  # max_depth: -1 = no limit (controlled indirectly by num_leaves)
+  lgbm:
+    alpha: 0.9
+    n_estimators: 200
+    num_leaves: 31
+    max_depth: -1
+    learning_rate: 0.1
+
+  # --- RealMLP_TD (pytabkit neural network, large variant) ---
+  # alpha: see QRF
+  # device: "cuda" / "cpu"
+  # n_epochs: max training epochs (library default: 256 -> ~7-8 h/375 models)
+  #   64 epochs -> ~3-4 h; 32 -> ~1.5-2 h
+  realmlp:
+    alpha: 0.9
+    device: "cuda"
+    n_epochs: 64
+
+  # --- RealMLP_TD_S (pytabkit neural network, small variant) ---
+  # Same as realmlp but with a reduced architecture -> ~2x faster
+  # 64 epochs -> ~1-2 h/375 models
+  realmlp_s:
+    alpha: 0.9
+    device: "cuda"
+    n_epochs: 64
+
+# ==========================================
+# BATCH MODE (Overnight large-scale training)
+# ==========================================
+# Every parameter MUST be a list (even with a single value).
+# The framework generates the Cartesian product of all values -> N total experiments.
+# E.g. alpha: [0.1, 0.9] x n_estimators: [100, 200] = 4 experiments
+batch_run:
+  ablation:
+    use_knn_matrices: [false]
+    use_velocity_features: [false]   # add false for vel vs no-vel ablation (separate workspaces)
+    temporal_strategy: ["per_horizon"]
+    use_distances: [true]
+    use_time_feature: [true]
+    past_window: [5]       # try [2, 5, 10, 25] for full ablation
+
+  qrf:
+    alpha: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    n_estimators: [15]
+    max_depth: [3]
+
+  xgb:
+    alpha: [0.6, 0.7, 0.8, 0.9]
+    n_estimators: [200]
+    max_depth: [3]
+    learning_rate: [0.1]
+    subsample: [0.8]
+    colsample_bytree: [0.9]
+    min_child_weight: [3]
+    device: ["cuda"]
+
+  tabpfn:
+    alpha: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    device: ["cuda"]
+    subsample_size: [1000, 3000, 6000]
+    predict_batch_size: [4000]
+
+  tabicl:
+    alpha: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    device: [null]
+    predict_batch_size: [25000]
+    subsample_size: [4000]   # add [1000, 2000, 4000] for speed/accuracy ablation
+    # total: 9 combinations (~45 min each with subsample_size=0)
+    # with subsample_size: [0, 2000, 4000] -> 27 combinations (~9+15+25 h)
+
+  lgbm:
+    alpha: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    n_estimators: [100, 200]
+    num_leaves: [31, 63]
+    max_depth: [-1]
+    learning_rate: [0.1]
+    # total: 9x2x2 = 36 combinations (~3-5 min each -> ~2-3 h total)
+
+  realmlp:
+    alpha: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    device: ["cuda"]
+    n_epochs: [64]
+    # total: 9 combinations (~3-4 h each -> use only for comparison)
+
+  realmlp_s:
+    alpha: [0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
+    device: ["cuda"]
+    n_epochs: [64]
+    # total: 9 combinations (~1-2 h each -> ~9-18 h total)

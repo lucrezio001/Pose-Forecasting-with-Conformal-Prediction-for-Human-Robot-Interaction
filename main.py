@@ -9,35 +9,35 @@ import gc
 
 os.environ["PYTORCH_CUDA_ALLOC_CONF"] = "expandable_segments:True"
 
-# Workaround: PyTorch 2.10+cu130 + PyTorch Lightning 2.6 hanno un bug di compatibilità
-# su get_float32_matmul_precision() con API miste (legacy + new).
-# Sopprimiamo il check di Lightning che lancia errore: non influenza le prestazioni.
+# Workaround: PyTorch 2.10+cu130 + PyTorch Lightning 2.6 have a compatibility bug
+# in get_float32_matmul_precision() with mixed legacy/new API.
+# Suppress the Lightning check that raises an error — no effect on performance.
 try:
     import lightning_fabric.accelerators.cuda as _lf_cuda
     _lf_cuda._check_cuda_matmul_precision = lambda *args, **kwargs: None
 except Exception:
     pass
 
-from data_prep import process_offline_data
-from score_extraction import process_and_save_scores
-from train_regressor import train_phase3
-from test_inference import run_test_inference
-from evaluate_fcl import run_fcl_evaluation
-from pipeline_utils import setup_logging, get_logger
+from pipeline.data_prep import process_offline_data
+from pipeline.score_extraction import process_and_save_scores
+from pipeline.train_regressor import train_phase3
+from pipeline.test_inference import run_test_inference
+from pipeline.evaluate_fcl import run_fcl_evaluation
+from pipeline.pipeline_utils import setup_logging, get_logger
 
 
 def validate_config(config: dict) -> None:
     """
-    Valida la configurazione prima di lanciare qualsiasi esperimento.
-    Solleva SystemExit con messaggi chiari se ci sono errori, evitando
-    crash silenziosi dopo ore di training.
+    Validate the configuration before launching any experiment.
+    Raises SystemExit with clear messages on errors, preventing silent crashes
+    after hours of training.
     """
     errors = []
 
-    # Campi obbligatori top-level
+    # Required top-level fields
     for key in ('experiment_mode', 'active_model', 'directories', 'model_params'):
         if key not in config:
-            errors.append(f"Chiave obbligatoria mancante: '{key}'")
+            errors.append(f"Required key missing: '{key}'")
 
     if errors:
         _fail_config(errors)
@@ -46,40 +46,38 @@ def validate_config(config: dict) -> None:
     model = config['active_model']
 
     if mode not in ('single', 'batch'):
-        errors.append(f"experiment_mode deve essere 'single' o 'batch', trovato: '{mode}'")
+        errors.append(f"experiment_mode must be 'single' or 'batch', got: '{mode}'")
     if model not in ('xgb', 'qrf', 'tabpfn', 'tabicl', 'lgbm', 'realmlp', 'realmlp_s'):
-        errors.append(f"active_model deve essere 'xgb', 'qrf', 'tabpfn', 'tabicl', 'lgbm', 'realmlp' o 'realmlp_s', trovato: '{model}'")
+        errors.append(f"active_model must be 'xgb', 'qrf', 'tabpfn', 'tabicl', 'lgbm', 'realmlp' or 'realmlp_s', got: '{model}'")
 
-    # Modalità collisione: valida collision_tuning.mode se presente
     col_mode = config.get('collision_tuning', {}).get('mode', 'standard')
     if col_mode not in ('standard', 'dynamic', 'dynamic2', 'dynamic3', 'dynamic4', 'dynamic4_no_conf', 'dynamic4_boost'):
-        errors.append(f"collision_tuning.mode deve essere 'standard', 'dynamic', 'dynamic2', 'dynamic3', 'dynamic4', 'dynamic4_no_conf' o 'dynamic4_boost', trovato: '{col_mode}'")
+        errors.append(f"collision_tuning.mode must be 'standard', 'dynamic', 'dynamic2', 'dynamic3', 'dynamic4', 'dynamic4_no_conf' or 'dynamic4_boost', got: '{col_mode}'")
 
-    # Verifica esistenza file dataset
     dirs = config.get('directories', {})
     for key in ('val_data', 'test_data'):
         path = dirs.get(key, '')
         if not os.path.exists(path):
-            errors.append(f"File dataset non trovato: directories.{key} = '{path}'")
+            errors.append(f"Dataset file not found: directories.{key} = '{path}'")
 
-    # Modalità batch: tutti i parametri del modello devono essere liste
+    # In batch mode, all model parameters must be lists
     if mode == 'batch':
         batch_model_cfg = config.get('batch_run', {}).get(model, {})
         for param, val in batch_model_cfg.items():
             if not isinstance(val, list):
                 errors.append(
-                    f"batch_run.{model}.{param} deve essere una lista (anche con un solo valore), "
-                    f"trovato: {type(val).__name__} = {val!r}"
+                    f"batch_run.{model}.{param} must be a list (even with a single value), "
+                    f"got: {type(val).__name__} = {val!r}"
                 )
         batch_abl = config.get('batch_run', {}).get('ablation', {})
         for param, val in batch_abl.items():
             if not isinstance(val, list):
                 errors.append(
-                    f"batch_run.ablation.{param} deve essere una lista, "
-                    f"trovato: {type(val).__name__} = {val!r}"
+                    f"batch_run.ablation.{param} must be a list, "
+                    f"got: {type(val).__name__} = {val!r}"
                 )
 
-    # Alpha deve essere in [0, 1]
+    # Alpha must be in (0, 1)
     run_key = 'batch_run' if mode == 'batch' else 'single_run'
     run_model_cfg = config.get(run_key, {}).get(model, {})
     alphas = run_model_cfg.get('alpha', [])
@@ -94,7 +92,7 @@ def validate_config(config: dict) -> None:
 
 def _fail_config(errors: list) -> None:
     if errors:
-        print("\n❌ ERRORE CONFIGURAZIONE (config.yaml):")
+        print("\n❌ CONFIGURATION ERROR (config/config.yaml):")
         for err in errors:
             print(f"   - {err}")
         print()
@@ -102,12 +100,12 @@ def _fail_config(errors: list) -> None:
 
 def build_exp_name(config: dict) -> str:
     """
-    Genera il nome univoco della directory per un esperimento.
+    Build a unique experiment directory name.
 
-    Il nome encode l'ablazione e i parametri del modello in forma compatta,
-    così ogni combinazione di iperparametri corrisponde a una directory distinta.
+    The name encodes ablation flags and model hyperparameters in compact form so
+    each hyperparameter combination maps to a distinct directory.
 
-    Formato ablation suffix: _knn{0|1}_dist{0|1}_time{0|1}_pw{N}_ts{H|C}
+    Ablation suffix format: _knn{0|1}_dist{0|1}_time{0|1}_pw{N}_ts{H|C}
         knn  = use_knn_matrices
         dist = use_distances
         time = use_time_feature
@@ -161,7 +159,7 @@ def build_exp_name(config: dict) -> str:
         pb_part = f"_pb{pb}" if pb > 0 else ""
         return f"exp_tabicl_a{alpha}{ss_part}{pb_part}{abl_suffix}"
     else:
-        # tabpfn e altri con subsample/batch params
+        # tabpfn and others with subsample/batch params
         ss  = run_cfg.get('subsample_size', 0)
         pb  = run_cfg.get('predict_batch_size', 0)
         ss_part = f"_ss{ss}" if ss > 0 else ""
@@ -171,23 +169,23 @@ def build_exp_name(config: dict) -> str:
 
 def run_experiment(config: dict, offline_artifacts: dict, is_batch: bool = False) -> None:
     """
-    Esegue un singolo esperimento completo dalla Fase 2.5 alla Fase 5.
+    Run a single complete experiment from Phase 2.5 through Phase 5.
 
-    Fasi eseguite:
-        2.5 — Calcolo non-conformity scores e covarianze (score_extraction)
-        3   — Addestramento regressori quantile (train_regressor)
-        3.5 — Valutazione FCL sul validation set
-        4   — Inferenza batch sul test set (test_inference)
-        5   — Valutazione collisioni FCL sul test set (evaluate_fcl)
+    Phases executed:
+        2.5 — Non-conformity score and covariance computation (score_extraction)
+        3   — Quantile regressor training (train_regressor)
+        3.5 — FCL evaluation on the validation set
+        4   — Batch inference on the test set (test_inference)
+        5   — FCL collision evaluation on the test set (evaluate_fcl)
 
-    Il nome della directory è generato da build_exp_name() e codifica la
-    combinazione di iperparametri, così esperimenti diversi non si sovrascrivono.
+    The directory name is generated by build_exp_name() and encodes the
+    hyperparameter combination so separate experiments never overwrite each other.
 
     Args:
-        config:            Configurazione runtime con chiavi 'ablation', 'current_run',
+        config:            Runtime config with keys 'ablation', 'current_run',
                            'directories', 'active_model', 'model_params'.
-        offline_artifacts: Output di process_offline_data (Fase 1–2).
-        is_batch:          Se True, salva sotto 'batch_experiments/', altrimenti 'single_experiment/'.
+        offline_artifacts: Output of process_offline_data (Phases 1–2).
+        is_batch:          If True, saves under 'batch_experiments/', else 'single_experiment/'.
     """
     t_start_total = time.time()
 
@@ -203,76 +201,75 @@ def run_experiment(config: dict, offline_artifacts: dict, is_batch: bool = False
 
     log = setup_logging(exp_dir)
     log.info("=" * 50)
-    log.info(f"ESPERIMENTO: {exp_name}")
+    log.info(f"EXPERIMENT: {exp_name}")
     log.info("=" * 50)
 
-    # --- MODALITA' COLLISION ONLY: salta tutto, riesegue solo Fase 5 ---
+    # --- COLLISION ONLY MODE: skip all phases, re-run only Phase 5 ---
     if collision_only:
         bundle_path = flags.get('test_bundle_path', '').strip()
         if not bundle_path:
             bundle_path = os.path.join(exp_dir, 'test_results.pkl')
         if not os.path.exists(bundle_path):
             raise FileNotFoundError(
-                f"collision_only=true ma bundle non trovato: '{bundle_path}'\n"
-                f"Imposta pipeline_flags.test_bundle_path nel config."
+                f"collision_only=true but bundle not found: '{bundle_path}'\n"
+                f"Set pipeline_flags.test_bundle_path in config."
             )
-        log.info(f"=== COLLISION ONLY: carico bundle da '{bundle_path}' ===")
+        log.info(f"=== COLLISION ONLY: loading bundle from '{bundle_path}' ===")
         run_fcl_evaluation(bundle_path, config, cache_file='gt_collisions_cache.pkl')
         return
 
-    # --- FASE 2.5: ESTRAZIONE SCORES ---
+    # --- PHASE 2.5: SCORE EXTRACTION ---
     nc_scores, cov_diagonals = process_and_save_scores(offline_artifacts, config, exp_dir)
 
-    # --- FASE 3: ADDESTRAMENTO ---
+    # --- PHASE 3: TRAINING ---
     t_start_train = time.time()
     trained_models, val_results_bundle = train_phase3(config, exp_dir, offline_artifacts, nc_scores, cov_diagonals)
     t_train = time.time() - t_start_train
 
-    # --- FASE 3.5: VALUTAZIONE FCL SUL VALIDATION SET ---
-    log.info("=== FASE 3.5: VALUTAZIONE FCL SUL VALIDATION SET ===")
+    # --- PHASE 3.5: FCL EVALUATION ON VALIDATION SET ---
+    log.info("=== PHASE 3.5: FCL EVALUATION ON VALIDATION SET ===")
     val_bundle_path = os.path.join(exp_dir, 'val_results_bundle.pkl')
     with open(val_bundle_path, 'wb') as f:
         pickle.dump(val_results_bundle, f)
 
     run_fcl_evaluation(val_bundle_path, config, cache_file='VAL_gt_collisions_cache.pkl')
 
-    # Libera risorse thread Windows dopo la grid search prima di avviare Fase 4.
-    # Evita WinError 1450 (esaurimento nonpaged pool) su run lunghi.
+    # Release Windows thread resources after the grid search before starting Phase 4.
+    # Prevents WinError 1450 (nonpaged pool exhaustion) on long runs.
     gc.collect()
     time.sleep(3)
 
-    # Rinomina il file di risultati FCL del validation per non sovrascriverlo alla Fase 5
+    # Rename the validation FCL results file so Phase 5 does not overwrite it.
     old_txt = os.path.join(exp_dir, 'fcl_evaluation_results.txt')
     if os.path.exists(old_txt):
         os.replace(old_txt, os.path.join(exp_dir, 'VAL_fcl_evaluation_results.txt'))
 
     if skip_test:
-        log.info("=== PIPELINE FLAGS: skip_test_inference=true → Fase 4 e 5 saltate ===")
+        log.info("=== PIPELINE FLAGS: skip_test_inference=true → Phases 4 and 5 skipped ===")
         t_infer = 0.0
         num_test_clips = 0
         test_results_path = None
     else:
-        # --- FASE 4: INFERENZA SUL TEST SET ---
-        log.info("=== FASE 4: INFERENZA SUL TEST SET (PARALLELA) ===")
+        # --- PHASE 4: TEST SET INFERENCE ---
+        log.info("=== PHASE 4: TEST SET INFERENCE (PARALLEL) ===")
         t_start_infer = time.time()
-        # Per TabPFN i modelli non vengono salvati su disco (in-context learning: troppo spazio,
-        # troppo lento da serializzare). Li passiamo direttamente in-memory.
+        # TabPFN/TabICL models are not serialised to disk (in-context learning: too large,
+        # too slow to pickle). Pass them in-memory instead.
         models_in_memory = trained_models if active_model in ('tabpfn', 'tabicl') else None
         test_results_path, num_test_clips = run_test_inference(
             config, exp_dir, offline_artifacts, models_dict=models_in_memory
         )
         t_infer = time.time() - t_start_infer
 
-        # --- FASE 5: VALUTAZIONE COLLISIONI FCL (TEST) ---
-        log.info("=== FASE 5: VALUTAZIONE COLLISIONI FCL (TEST) ===")
+        # --- PHASE 5: FCL COLLISION EVALUATION (TEST) ---
+        log.info("=== PHASE 5: FCL COLLISION EVALUATION (TEST) ===")
         run_fcl_evaluation(test_results_path, config, cache_file='gt_collisions_cache.pkl')
 
     t_end_total = time.time()
     t_tot = t_end_total - t_start_total
     
-    # Leggiamo le metriche da fcl_evaluation_results.txt per includerle nel report finale.
-    # Il parsing è accoppiato al formato di scrittura in evaluate_fcl.py: se quel formato
-    # cambia, aggiornare anche qui.
+    # Parse FCL metrics from fcl_evaluation_results.txt to include them in the final report.
+    # Parsing is coupled to the write format in evaluate_fcl.py.
     fcl_res_path = os.path.join(exp_dir, 'fcl_evaluation_results.txt')
     metrics = {}
     if os.path.exists(fcl_res_path):
@@ -284,50 +281,50 @@ def run_experiment(config: dict, offline_artifacts: dict, is_batch: bool = False
                     
     report_path = os.path.join(exp_dir, 'execution_performance.txt')
     with open(report_path, 'w') as f:
-        f.write("=== REPORT PRESTAZIONI E COLLISIONI ===\n")
-        f.write(f"Esperimento: {exp_name}\n\n")
-        
-        f.write("[METRICHE FCL COLLISION]\n")
+        f.write("=== PERFORMANCE AND COLLISION REPORT ===\n")
+        f.write(f"Experiment: {exp_name}\n\n")
+
+        f.write("[FCL COLLISION METRICS]\n")
         f.write(f"TP: {metrics.get('TP', '0')} | FP: {metrics.get('FP', '0')} | FN: {metrics.get('FN', '0')} | TN: {metrics.get('TN', '0')}\n")
         f.write(f"Precision: {metrics.get('Precision', '0.0000')}\n")
         f.write(f"Recall:    {metrics.get('Recall', '0.0000')}\n")
         f.write(f"F1 Score:  {metrics.get('F1 Score', '0.0000')}\n\n")
-        
-        f.write("[TEMPI DI ESECUZIONE]\n")
-        f.write(f"Tempo Totale Esperimento:    {t_tot:.2f} secondi\n")
-        f.write(f"Tempo Training (Fase 3):     {t_train:.2f} secondi\n")
-        f.write(f"Tempo Inferenza Test(Fase 4):{t_infer:.2f} secondi (Su {num_test_clips} clip)\n")
+
+        f.write("[EXECUTION TIMES]\n")
+        f.write(f"Total Experiment Time:       {t_tot:.2f} seconds\n")
+        f.write(f"Training Time (Phase 3):     {t_train:.2f} seconds\n")
+        f.write(f"Inference Time (Phase 4):    {t_infer:.2f} seconds ({num_test_clips} clips)\n")
         f.write("----------------------------------------\n")
-        
+
         if num_test_clips > 0:
             avg_infer_clip = (t_infer / num_test_clips) * 1000
             avg_infer_frame = avg_infer_clip / 25.0
-            f.write(f"MEDIA INFERENZA PER CLIP:    {avg_infer_clip:.2f} ms\n")
-            f.write(f"MEDIA INFERENZA PER FRAME:   {avg_infer_frame:.2f} ms\n")
+            f.write(f"AVG INFERENCE PER CLIP:      {avg_infer_clip:.2f} ms\n")
+            f.write(f"AVG INFERENCE PER FRAME:     {avg_infer_frame:.2f} ms\n")
 
-    log.info(f"Esperimento concluso in {t_tot/60:.2f} minuti.")
-    log.info("Report finale salvato in 'execution_performance.txt'")
+    log.info(f"Experiment completed in {t_tot/60:.2f} minutes.")
+    log.info("Final report saved to 'execution_performance.txt'")
 
 def main() -> None:
     """
-    Entry point principale. Legge config.yaml e avvia gli esperimenti in
-    modalità 'single' (test rapido) o 'batch' (grid search notturna).
+    Main entry point. Reads config/config.yaml and launches experiments in
+    'single' mode (one run) or 'batch' mode (overnight grid search).
 
-    Modalità 'single':
-        Esegue un singolo esperimento con i parametri di single_run.
+    'single' mode:
+        Runs one experiment with the parameters under single_run.
 
-    Modalità 'batch':
-        Genera il prodotto cartesiano di ablation × parametri modello e
-        lancia run_experiment per ogni combinazione.
-        Nota: ogni parametro in batch_run deve essere una lista, anche se
-        contiene un solo valore (es. alpha: [0.9]).
+    'batch' mode:
+        Generates the cartesian product of ablation × model parameters and
+        calls run_experiment for each combination.
+        Note: every parameter in batch_run must be a list, even if it contains
+        only one value (e.g. alpha: [0.9]).
     """
     log = setup_logging()
-    log.info("========================================= ")
-    log.info("   COORDINATORE ESPERIMENTI CHICO 3D      ")
+    log.info("=========================================")
+    log.info("     CHICO 3D EXPERIMENT COORDINATOR     ")
     log.info("=========================================")
 
-    with open('config.yaml', 'r', encoding='utf-8') as f:
+    with open('config/config.yaml', 'r', encoding='utf-8') as f:
         config = yaml.safe_load(f)
 
     validate_config(config)
@@ -337,9 +334,9 @@ def main() -> None:
     mode         = config.get('experiment_mode', 'single')
     active_model = config.get('active_model', 'xgb')
 
-    # --- Pre-calcolo workspace: un file per ogni valore unico di use_velocity_features ---
-    # In batch mode, use_velocity_features può essere [true, false] → 2 workspace.
-    # Ogni workspace è cached su disco; se già presente viene caricato in <1s.
+    # Pre-compute one offline workspace per unique value of use_velocity_features.
+    # In batch mode this may be [true, false] → 2 workspaces.
+    # Each workspace is disk-cached; if already present it loads in under 1 s.
     if mode == 'single':
         vel_values = {config['single_run']['ablation'].get('use_velocity_features', True)}
     else:
@@ -371,7 +368,7 @@ def main() -> None:
         all_vals = abl_vals + mod_vals
         combinazioni = list(itertools.product(*all_vals))
 
-        log.info(f"Trovate {len(combinazioni)} combinazioni per il Batch Run ({active_model.upper()}).")
+        log.info(f"Found {len(combinazioni)} combinations for Batch Run ({active_model.upper()}).")
 
         for combo in combinazioni:
             combo_dict = dict(zip(all_keys, combo))

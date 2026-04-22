@@ -1,15 +1,15 @@
 """
 visualize_collision_cases.py
 ============================
-Trova i clip in cui Dynamic4 ha "salvato" una collisione
-(GT=crash, Model-default=miss, Dynamic4=hit) e genera per ognuno:
+Finds clips where Dynamic4 "saved" a collision
+(GT=crash, Model-default=miss, Dynamic4=hit) and for each generates:
 
-  Model-default = cilindri anatomici sulle predizioni senza inflazione
-                  (stesso check GT ma con preds invece di targets_human)
-  Dynamic4      = formula emisferica con inflazione velocita' + conformal
-  - 25 PNG per la modalita' GT  (scheletro GT + cilindri anatomici + robot)
-  - 25 PNG per la modalita' Dynamic4 (scheletro predetto + cilindri gonfiati + robot)
-  - gt.gif e dynamic4.gif
+  Model-default = anatomical cylinders on predictions without inflation
+                  (same GT check but with preds instead of targets_human)
+  Dynamic4      = hemispherical formula with velocity + conformal inflation
+  - 25 PNGs for the GT mode  (GT skeleton + anatomical cylinders + robot)
+  - 25 PNGs for the Dynamic4 mode (predicted skeleton + inflated cylinders + robot)
+  - gt.gif and dynamic4.gif
 
 Usage:
     cd visualizations
@@ -35,7 +35,7 @@ from PIL import Image
 from tqdm import tqdm
 
 # ---------------------------------------------------------------------------
-# Costanti geometriche (replicate da evaluate_fcl.py — nessun import incrociato)
+# Geometric constants (replicated from evaluate_fcl.py — no cross-imports)
 # ---------------------------------------------------------------------------
 SOGLIA_COLLISIONE = 130.0   # mm
 RAGGIO_ROBOT      = 40.0    # mm
@@ -78,12 +78,12 @@ def _get_human_radius(a: int, b: int) -> float:
 SEGMENT_RADII = {(a, b): _get_human_radius(a, b) for a, b in CONN_HUMAN}
 _MAX_ANAT_RADIUS = max(SEGMENT_RADII.values())
 
-# Viste telecamere CHICO (calcolate dai parametri estrinseci in camera_calib_parameters.json)
-# Coordinate sferiche matplotlib: elev = angolo sopra piano XY, azim = angolo nel piano XY
+# CHICO camera views (derived from extrinsic parameters in camera_calib_parameters.json)
+# Matplotlib spherical coordinates: elev = angle above XY plane, azim = angle in XY plane
 CAMERA_VIEWS = [
-    {'name': 'cam03', 'elev': 39, 'azim':  82},   # 00_03: frontale-destra, elevata ~2.3m
-    {'name': 'cam06', 'elev':  4, 'azim': 104},   # 00_06: laterale-sinistra, quasi a quota scena
-    {'name': 'cam12', 'elev': 38, 'azim':  77},   # 00_12: frontale-destra, elevata ~2.5m
+    {'name': 'cam03', 'elev': 39, 'azim':  82},   # 00_03: front-right, elevated ~2.3 m
+    {'name': 'cam06', 'elev':  4, 'azim': 104},   # 00_06: left-side, nearly at scene level
+    {'name': 'cam12', 'elev': 38, 'azim':  77},   # 00_12: front-right, elevated ~2.5 m
 ]
 
 _SEG_A = np.array([a for a, b in CONN_HUMAN])
@@ -91,7 +91,7 @@ _SEG_B = np.array([b for a, b in CONN_HUMAN])
 
 
 # ---------------------------------------------------------------------------
-# Funzioni FCL (replicate fedelmente da evaluate_fcl.py)
+# FCL functions (faithfully replicated from evaluate_fcl.py)
 # ---------------------------------------------------------------------------
 
 def _crea_cilindro(p1, p2, raggio):
@@ -131,7 +131,7 @@ def _frame_aabb_skip(human_joints, robot_joints, max_margin):
 
 
 def check_gt(targets_h, targets_r):
-    """GT crash: cilindri anatomici su targets_h vs cilindri robot."""
+    """GT crash: anatomical cylinders on targets_h vs robot cylinders."""
     req, res = fcl.DistanceRequest(), fcl.DistanceResult()
     margin   = SOGLIA_COLLISIONE + _MAX_ANAT_RADIUS + RAGGIO_ROBOT
     for t in range(targets_h.shape[0]):
@@ -147,7 +147,7 @@ def check_gt(targets_h, targets_r):
 
 
 def check_standard(preds_h, targets_r, W, Cov):
-    """Standard crash: ellissoidi conformal su preds_h vs cilindri robot."""
+    """Standard crash: conformal ellipsoids on preds_h vs robot cylinders."""
     sv_all   = np.linalg.svd(Cov, compute_uv=False)
     r_cp_max = np.sqrt(np.maximum(W, 0.0) * sv_all[..., 0])
     margins  = SOGLIA_COLLISIONE + _MAX_ANAT_RADIUS + RAGGIO_ROBOT + r_cp_max.max(axis=1)
@@ -169,22 +169,22 @@ def check_standard(preds_h, targets_r, W, Cov):
 
 
 def _precompute_dyn4(preds_h, targets_r, W, Cov, tanh_k=1.5):
-    """Precomputa tensori per dynamic4 (replica leggera di precompute_dynamic_tensors)."""
+    """Pre-computes tensors for dynamic4 (lightweight replica of precompute_dynamic_tensors)."""
     T = preds_h.shape[0]
-    # velocita' umana e robot (differenza finita, prima derivata)
+    # human and robot velocities (finite difference, first derivative)
     vel_h = np.zeros_like(preds_h)
     vel_h[1:] = preds_h[1:] - preds_h[:-1]
     r_centers  = 0.5 * (targets_r[:, _SEG_A[:8] if False else np.arange(8), :] +
-                         targets_r[:, np.arange(1, 9), :])  # (T, 8, 3) centri link robot
+                         targets_r[:, np.arange(1, 9), :])  # (T, 8, 3) robot link centres
     vel_r = np.zeros((T, 8, 3))
     vel_r[1:] = r_centers[1:] - r_centers[:-1]
 
-    # R_cp per giunto
+    # R_cp per joint
     sv = np.linalg.svd(Cov, compute_uv=False)       # (T, 15, 3)
     R_cp = np.sqrt(np.maximum(W, 0.0) * sv[..., 0]) # (T, 15)
     R_cp_seg = np.maximum(R_cp[:, _SEG_A], R_cp[:, _SEG_B])  # (T, 16)
 
-    # V_rel per (seg, link)
+    # V_rel per (segment, link)
     v_seg  = 0.5 * (vel_h[:, _SEG_A] + vel_h[:, _SEG_B])   # (T, 16, 3)
     v_diff = v_seg[:, :, np.newaxis, :] - vel_r[:, np.newaxis, :, :]  # (T, 16, 8, 3)
     V_rel  = np.linalg.norm(v_diff, axis=-1)                 # (T, 16, 8)
@@ -211,14 +211,14 @@ def _precompute_dyn4(preds_h, targets_r, W, Cov, tanh_k=1.5):
 
 
 def check_dynamic4(preds_h, targets_r, W, Cov, tau, tanh_k=1.5):
-    """Dynamic4 crash: formula emisferica su preds_h."""
+    """Dynamic4 crash: hemispherical formula on preds_h."""
     precomp  = _precompute_dyn4(preds_h, targets_r, W, Cov, tanh_k)
     req      = fcl.DistanceRequest()
     for t in range(preds_h.shape[0]):
         if precomp['skip'][t]:
             continue
         rob_objs = [_crea_cilindro(targets_r[t, a], targets_r[t, b], RAGGIO_ROBOT) for a, b in CONN_ROBOT]
-        # Stage 1: allarme conformal
+        # Stage 1: conformal alarm
         allarme = check_standard_frame(preds_h[t], targets_r[t], W[t], Cov[t], rob_objs)
         for seg_idx, (a, b) in enumerate(CONN_HUMAN):
             r_anat = SEGMENT_RADII[(a, b)]
@@ -243,7 +243,7 @@ def check_dynamic4(preds_h, targets_r, W, Cov, tau, tanh_k=1.5):
 
 
 def check_standard_frame(preds_frame, robot_frame, W_frame, Cov_frame, rob_objs):
-    """Stage 1: allarme conformal su un singolo frame."""
+    """Stage 1: conformal alarm on a single frame."""
     req = fcl.DistanceRequest()
     joint_r = {j: max(SEGMENT_RADII[(a, b)] for a, b in CONN_HUMAN if a == j or b == j)
                for j in range(15)}
@@ -259,8 +259,8 @@ def check_standard_frame(preds_frame, robot_frame, W_frame, Cov_frame, rob_objs)
 
 
 def compute_frame_seg_dists(joints_frame, robot_frame, radii_list):
-    """Distanza minima (mm) di ogni segmento umano dal link robot più vicino.
-    Restituisce array (n_segs,) con le distanze FCL.
+    """Minimum FCL distance (mm) of each human segment to the nearest robot link.
+    Returns array (n_segs,) of FCL distances.
     """
     req      = fcl.DistanceRequest()
     rob_objs = [_crea_cilindro(robot_frame[a], robot_frame[b], RAGGIO_ROBOT)
@@ -277,24 +277,24 @@ def _scan_clip(i, th, tp, tr, W, Cov, tau, tanh_k, use_cache, cache_gt):
     gt  = cache_gt[i] if use_cache else check_gt(th, tr)
     if not gt:
         return (i, False, False, False)
-    # "model-default": cilindri anatomici sulle predizioni, nessuna inflazione
+    # "model-default": anatomical cylinders on predictions, no inflation
     default_pred = check_gt(tp, tr)
     dyn = check_dynamic4(tp, tr, W, Cov, tau, tanh_k)
     return (i, gt, default_pred, dyn)
 
 
 # ---------------------------------------------------------------------------
-# Rendering 3D
+# 3D Rendering
 # ---------------------------------------------------------------------------
 
 def _cylinder_surface(p1, p2, radius, n_theta=18, n_z=4):
-    """Genera la superficie di un cilindro tra p1 e p2."""
+    """Generates the surface mesh of a cylinder between p1 and p2."""
     v     = p2 - p1
     L     = np.linalg.norm(v)
     if L < 1e-6:
         return None, None, None
     z_ax  = v / L
-    # Trova un vettore perpendicolare
+    # Find a perpendicular vector
     ref   = np.array([1., 0., 0.]) if abs(z_ax[0]) < 0.9 else np.array([0., 1., 0.])
     x_ax  = np.cross(z_ax, ref); x_ax /= np.linalg.norm(x_ax)
     y_ax  = np.cross(z_ax, x_ax)
@@ -308,7 +308,7 @@ def _cylinder_surface(p1, p2, radius, n_theta=18, n_z=4):
 
 
 def draw_skeleton(ax, joints, color, lw=2.0, label=None):
-    """Disegna lo scheletro come segmenti 3D."""
+    """Draws the skeleton as 3D segments."""
     for idx, (a, b) in enumerate(CONN_HUMAN):
         ax.plot3D(
             [joints[a, 0], joints[b, 0]],
@@ -321,8 +321,8 @@ def draw_skeleton(ax, joints, color, lw=2.0, label=None):
 
 
 def draw_collision_cylinders(ax, joints, seg_dists, radii_override=None, color='red', alpha=0.70):
-    """Disegna SOLO i cilindri dei segmenti in collisione (dist <= SOGLIA_COLLISIONE).
-    Se nessun segmento è in collisione non disegna nulla.
+    """Draws ONLY the cylinders of segments in collision (dist <= SOGLIA_COLLISIONE).
+    Does nothing if no segment is in collision.
     """
     for seg_idx, (a, b) in enumerate(CONN_HUMAN):
         if seg_dists[seg_idx] > SOGLIA_COLLISIONE:
@@ -337,7 +337,7 @@ def draw_collision_cylinders(ax, joints, seg_dists, radii_override=None, color='
 
 
 def draw_robot(ax, robot_joints, color='crimson', alpha=0.55, lw=2.5):
-    """Disegna il robot come sticks + cilindri."""
+    """Draws the robot as sticks + cylinders."""
     for a, b in CONN_ROBOT:
         ax.plot3D(
             [robot_joints[a, 0], robot_joints[b, 0]],
@@ -356,7 +356,7 @@ def draw_robot(ax, robot_joints, color='crimson', alpha=0.55, lw=2.5):
 
 
 def _compute_rsoft_per_seg(preds_h, targets_r, W, Cov, tau, tanh_k, frame_idx):
-    """Calcola R_soft per ogni segmento al frame h (media sui link robot)."""
+    """Computes R_soft per segment at frame h (max over robot links)."""
     precomp = _precompute_dyn4(preds_h, targets_r, W, Cov, tanh_k)
     t       = frame_idx
     r_soft  = np.zeros(len(CONN_HUMAN))
@@ -369,21 +369,21 @@ def _compute_rsoft_per_seg(preds_h, targets_r, W, Cov, tau, tanh_k, frame_idx):
             m_t   = tau * V_rel * ((1.0 + cos_t) / 2.0)
             rs    = m_t * np.tanh(tanh_k * R_cp_seg / m_t) if m_t > 1e-5 else 0.0
             rs_vals.append(rs)
-        r_soft[seg_idx] = max(rs_vals)  # usa il max tra i link (conservativo per la viz)
+        r_soft[seg_idx] = max(rs_vals)  # max over links (conservative for visualisation)
     return r_soft
 
 
 def render_frame(frame_h, joints, robot_joints, mode, title, bbox,
                  r_soft_seg=None, seg_dists=None, elev=39, azim=82, out_path=None):
     """
-    Renderizza un singolo frame.
-    mode: 'gt'           -> GT skeleton (blu) + cilindri anatomici
-          'network_only' -> Pred skeleton (verde) + cilindri anatomici senza inflazione
-          'dynamic4'     -> Pred skeleton (viola) + cilindri gonfiati (arancione)
+    Renders a single frame.
+    mode: 'gt'           -> GT skeleton (blue)   + anatomical cylinders
+          'network_only' -> Pred skeleton (green) + anatomical cylinders without inflation
+          'dynamic4'     -> Pred skeleton (purple) + inflated cylinders (orange)
 
-    seg_dists: array (n_segs,) con distanze FCL per evidenziare i cilindri.
-      - in collisione   -> rosso opaco
-      - nearest (miss)  -> giallo semitrasparente
+    seg_dists: array (n_segs,) of FCL distances to highlight cylinders.
+      - in collision  -> opaque red
+      - nearest miss  -> semi-transparent yellow
     """
     from matplotlib.lines import Line2D
     from matplotlib.patches import Patch
@@ -400,8 +400,8 @@ def render_frame(frame_h, joints, robot_joints, mode, title, bbox,
     ax.set_zlabel('Z (mm)', labelpad=6)
     ax.set_title(title, fontsize=11)
     ax.view_init(elev=elev, azim=azim)
-    
-    # Robot sempre rosso
+
+    # Robot is always red
     draw_robot(ax, robot_joints)
 
     if mode == 'gt':
@@ -414,7 +414,7 @@ def render_frame(frame_h, joints, robot_joints, mode, title, bbox,
 
     elif mode == 'network_only':
         draw_skeleton(ax, joints, color='seagreen', lw=2.0)
-        # nessun cilindro: nessuna collisione rilevata dalla rete nuda
+        # no cylinders: no collision detected by the bare network
         skel_label = 'Pred skeleton (no inflation)'
         skel_color = 'seagreen'
 
@@ -431,7 +431,7 @@ def render_frame(frame_h, joints, robot_joints, mode, title, bbox,
         skel_label = 'Pred skeleton (Dynamic4)'
         skel_color = 'mediumpurple'
 
-    # Legenda
+    # Legend
     legend_elements = [
         Line2D([0], [0], color='crimson',  lw=2, label='Robot'),
         Line2D([0], [0], color=skel_color, lw=2, label=skel_label),
@@ -447,7 +447,7 @@ def render_frame(frame_h, joints, robot_joints, mode, title, bbox,
 
 
 def frames_to_gif(frame_dir, gif_path, fps=6):
-    """Crea una GIF da tutti i frame PNG in frame_dir."""
+    """Creates a GIF from all PNG frames in frame_dir."""
     imgs = []
     for h in range(25):
         fpath = os.path.join(frame_dir, f'frame_{h:02d}.png')
@@ -471,26 +471,26 @@ def frames_to_gif(frame_dir, gif_path, fps=6):
 # ---------------------------------------------------------------------------
 
 def main():
-    parser = argparse.ArgumentParser(description='Visualizza casi salvati da Dynamic4')
+    parser = argparse.ArgumentParser(description='Visualise clips saved by Dynamic4')
     parser.add_argument('--bundle',    default='input/test_results.pkl',
-                        help='Path al bundle pkl (default: input/test_results.pkl)')
+                        help='Path to the pkl bundle (default: input/test_results.pkl)')
     parser.add_argument('--cache',     default='input/gt_collisions_cache.pkl',
-                        help='Cache GT collisions (default: input/gt_collisions_cache.pkl)')
+                        help='GT collisions cache (default: input/gt_collisions_cache.pkl)')
     parser.add_argument('--tau',       type=float, default=0.07,
-                        help='Tau per Dynamic4 (default: 0.07)')
+                        help='Tau for Dynamic4 (default: 0.07)')
     parser.add_argument('--tanh_k',    type=float, default=1.5,
-                        help='tanh_k per Dynamic4 (default: 1.5)')
+                        help='tanh_k for Dynamic4 (default: 1.5)')
     parser.add_argument('--max_cases', type=int,   default=5,
-                        help='Numero massimo di casi da salvare (default: 5)')
+                        help='Maximum number of cases to save (default: 5)')
     parser.add_argument('--fps',       type=int,   default=6,
-                        help='FPS delle GIF (default: 6)')
+                        help='GIF frames per second (default: 6)')
     parser.add_argument('--jobs',      type=int,   default=-1,
-                        help='Parallelismo joblib (default: -1)')
+                        help='joblib parallelism (default: -1)')
     parser.add_argument('--seed',      type=int,   default=42,
-                        help='Seed per campionamento casi (default: 42)')
+                        help='Seed for case sampling (default: 42)')
     args = parser.parse_args()
 
-    # Risolve i path relativi alla cartella dello script
+    # Resolve paths relative to the script folder
     script_dir  = Path(__file__).parent
     bundle_path = script_dir / args.bundle
     cache_path  = script_dir / args.cache
@@ -498,12 +498,12 @@ def main():
     out_root.mkdir(exist_ok=True)
 
     if not bundle_path.exists():
-        print(f"[ERRORE] Bundle non trovato: {bundle_path}", file=sys.stderr)
-        print("  Copia test_results.pkl in visualizations/input/")
+        print(f"[ERROR] Bundle not found: {bundle_path}", file=sys.stderr)
+        print("  Copy test_results.pkl to visualizations/input/")
         sys.exit(1)
 
     # ------------------------------------------------------------------
-    print(f"Carico bundle: {bundle_path}")
+    print(f"Loading bundle: {bundle_path}")
     with open(bundle_path, 'rb') as f:
         data = pickle.load(f)
 
@@ -513,21 +513,21 @@ def main():
     W         = data['predicted_thresholds_mah']                   # (N, 25, 15)
     Cov       = data['covariances']                                # (N, 25, 15, 3, 3)
     N         = targets_h.shape[0]
-    print(f"Clip totali: {N}")
+    print(f"Total clips: {N}")
 
-    # Cache GT
+    # GT cache
     use_cache = False
     cache_gt  = None
     if cache_path.exists():
         with open(cache_path, 'rb') as f:
             cache_gt = pickle.load(f)
         use_cache = True
-        print(f"Cache GT caricata: {len(cache_gt)} entry")
+        print(f"GT cache loaded: {len(cache_gt)} entries")
     else:
-        print("Cache GT non trovata — la ricalcolo durante lo scan.")
+        print("GT cache not found — recomputing during scan.")
 
     # ------------------------------------------------------------------
-    print(f"\nScan clip (tau={args.tau}, tanh_k={args.tanh_k})...")
+    print(f"\nScanning clips (tau={args.tau}, tanh_k={args.tanh_k})...")
     risultati = list(tqdm(
         Parallel(n_jobs=args.jobs, return_as='generator')(
             delayed(_scan_clip)(
@@ -541,38 +541,38 @@ def main():
     ))
     risultati.sort(key=lambda x: x[0])
 
-    # Salva cache GT se non esisteva
+    # Save GT cache if it didn't exist
     if not use_cache:
         gt_list = [r[1] for r in risultati]
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         with open(cache_path, 'wb') as f:
             pickle.dump(gt_list, f)
-        print(f"Cache GT salvata: {cache_path}")
+        print(f"GT cache saved: {cache_path}")
 
-    # Diagnostica
+    # Diagnostics
     n_gt        = sum(1 for r in risultati if r[1])
     n_default   = sum(1 for r in risultati if r[1] and r[2])
     n_dyn4      = sum(1 for r in risultati if r[1] and r[3])
     n_saved     = sum(1 for r in risultati if r[1] and not r[2] and r[3])
-    print(f"\n--- Diagnostica (tau={args.tau}) ---")
-    print(f"  GT crash totali          : {n_gt}")
-    print(f"  Default pred (hit)       : {n_default}  (cilindri anatomici su preds, no inflazione)")
+    print(f"\n--- Diagnostics (tau={args.tau}) ---")
+    print(f"  GT crashes total         : {n_gt}")
+    print(f"  Default pred (hit)       : {n_default}  (anatomical cylinders on preds, no inflation)")
     print(f"  Dynamic4 (hit)           : {n_dyn4}")
-    print(f"  Salvati [GT=T,Def=F,D4=T]: {n_saved}  <- casi di interesse")
+    print(f"  Saved [GT=T,Def=F,D4=T] : {n_saved}  <- cases of interest")
     print(f"------------------------------------")
 
-    # Filtra: GT=True, default_pred=False (miss), Dynamic4=True (hit)
+    # Filter: GT=True, default_pred=False (miss), Dynamic4=True (hit)
     casi_salvati = [r[0] for r in risultati if r[1] and not r[2] and r[3]]
-    print(f"\nCasi salvati trovati: {len(casi_salvati)} / {N}")
+    print(f"\nSaved cases found: {len(casi_salvati)} / {N}")
     if not casi_salvati:
-        print("Nessun caso trovato. Prova a incrementare --tau o verifica il bundle.")
+        print("No cases found. Try increasing --tau or check the bundle.")
         sys.exit(0)
 
     import random
     rng = random.Random(args.seed)
     rng.shuffle(casi_salvati)
     casi_da_salvare = casi_salvati[:args.max_cases]
-    print(f"Seed={args.seed} — campiono {len(casi_da_salvare)} casi su {len(casi_salvati)} disponibili.\n")
+    print(f"Seed={args.seed} — sampling {len(casi_da_salvare)} cases out of {len(casi_salvati)} available.\n")
 
     # ------------------------------------------------------------------
     for clip_idx in casi_da_salvare:
@@ -585,7 +585,7 @@ def main():
         case_dir = out_root / f'case_{clip_idx:05d}'
         case_dir.mkdir(parents=True, exist_ok=True)
 
-        # Crea tutte le sottocartelle frame: {mode}_{cam_name}/
+        # Create all frame sub-folders: {mode}_{cam_name}/
         MODES = ['gt', 'network_only', 'dynamic4']
         frame_dirs = {}
         for mode in MODES:
@@ -595,7 +595,7 @@ def main():
                 d.mkdir(exist_ok=True)
                 frame_dirs[key] = d
 
-        # Bounding box fisso per l'intero clip
+        # Fixed bounding box for the entire clip
         all_pts = np.concatenate([th_c.reshape(-1, 3), tp_c.reshape(-1, 3),
                                    tr_c.reshape(-1, 3)], axis=0)
         pad = 200.0
@@ -610,7 +610,7 @@ def main():
         anat_radii   = [SEGMENT_RADII[(a, b)] for a, b in CONN_HUMAN]
 
         for h in tqdm(range(25), desc='    frames', leave=False):
-            # R_soft per questo frame
+            # R_soft for this frame
             r_soft = np.zeros(len(CONN_HUMAN))
             for seg_idx in range(len(CONN_HUMAN)):
                 R_cp_seg = precomp_full['R_cp_seg'][h, seg_idx]
@@ -658,16 +658,16 @@ def main():
                     out_path=str(frame_dirs[f'dynamic4_{cname}'] / f'frame_{h:02d}.png')
                 )
 
-        # GIF — una per ogni (mode, camera), tutte nella cartella del caso
+        # GIF — one per (mode, camera), all inside the case folder
         print('    -> GIF...')
         for mode in MODES:
             for cv in CAMERA_VIEWS:
                 key      = f'{mode}_{cv["name"]}'
                 gif_path = str(case_dir / f'{key}.gif')
                 frames_to_gif(str(frame_dirs[key]), gif_path, fps=args.fps)
-        print(f'    -> Salvato in {case_dir}')
+        print(f'    -> Saved to {case_dir}')
 
-    print(f'\nFatto. Output in: {out_root}')
+    print(f'\nDone. Output in: {out_root}')
 
 
 if __name__ == '__main__':
