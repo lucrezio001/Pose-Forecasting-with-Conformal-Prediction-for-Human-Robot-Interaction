@@ -56,7 +56,6 @@ Phase 5    evaluate_fcl.py (test)  (FCL collision check on test set)
 │   ├── input/                        # Place test_results.pkl here
 │   └── output/                       # Rendered cases
 │
-├── scratchpad/                     # Archived scratch artefacts
 │
 │ === Original CHICO upstream (untouched) ===
 ├── models/
