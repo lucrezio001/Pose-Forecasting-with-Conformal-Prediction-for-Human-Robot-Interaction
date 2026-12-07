@@ -1,24 +1,19 @@
 [project]
 name = "chico"
 version = "0.1.0"
-description = "Add your description here"
+description = "Conformal pose forecasting for human-robot collision detection on CHICO"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
-    "faiss-cpu>=1.13.2",
-    "graphifyy>=0.4.23",
-    "huggingface>=0.0.1",
     "joblib>=1.5.3",
     "lightgbm>=4.6.0",
     "matplotlib>=3.10.8",
     "numpy>=2.4.2",
     "pandas>=3.0.1",
-    "pgbm>=2.3.0",
     "pytabkit>=1.7.3",
     "python-fcl>=0.7.0.10",
     "pyyaml>=6.0.3",
     "quantile-forest>=1.4.1",
-    "setuptools>=82.0.0",
     "tabicl>=2.0.3",
     "tabpfn>=6.4.1",
     "torch",
