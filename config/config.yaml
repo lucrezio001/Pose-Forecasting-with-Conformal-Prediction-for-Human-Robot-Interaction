@@ -16,7 +16,7 @@ experiment_mode: "single"
 active_model: "qrf"
 
 directories:
-  val_data: "chico_calib_extraction.pkl"   # calibration dataset (~433 MB, ~8400 clips)
+  val_data: "chico_calib_extraction.pkl"   # calibration dataset (~433 MB, ~30095 clips)
   test_data: "chico_extraction.pkl"        # test dataset (~879 MB, ~61034 clips)
   results_base: "results"                  # output folder for experiments
 
@@ -149,8 +149,8 @@ single_run:
     past_window: 3
 
   # --- QRF (Quantile Random Forest) ---
-  # alpha: non-coverage level -> trained quantile = 1-alpha
-  #   e.g. alpha=0.9 -> predicts the 90th percentile of NC scores
+  # alpha: non-coverage level -> trained quantile = 1-alpha, target coverage = 1-alpha
+  #   e.g. alpha=0.1 -> predicts the 90th percentile of NC scores (90% coverage)
   # n_estimators: number of trees (15-50 for quick tests, 100-500 for production)
   # max_depth: maximum tree depth (typically 3-6)
   qrf:
