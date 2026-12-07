@@ -85,7 +85,9 @@ GPU note: XGBoost (`device: "cuda"`), TabPFN, TabICLv2, and RealMLP all use CUDA
 | SeS-GCN Teacher checkpoint `chico_3d_25frames_Teacher` | `extract_chico_preds.py` | `checkpoints/chico/chico_3d_25frames_Teacher` | Included (from the upstream CHICO release) |
 | `chico_calib_extraction.pkl` (~433 MB, ~30 095 clips) | Pipeline calibration / validation (`config.yaml` → `val_data`) | **Repo root** | `python pipeline/extract_chico_preds.py --split calib` (subjects S00, S04) |
 | `chico_extraction.pkl` (~879 MB, ~61 034 clips) | Pipeline test data (`config.yaml` → `test_data`) | **Repo root** | `python pipeline/extract_chico_preds.py --split test` (subjects S02, S03, S18, S19) |
-| `offline_workspace*.pkl`, `scores_and_diags*.pkl`, `trained_regressors.pkl`, `val_results_bundle.pkl`, `test_results.pkl`, `*gt_collisions_cache.pkl` | Internal pipeline artefacts | Auto-written under `results/<mode>/<exp_name>/` | **Auto-generated** by `python main.py` |
+| `scores_and_diags*.pkl`, `trained_regressors.pkl`, `val_results_bundle.pkl`, `test_results.pkl` | Internal pipeline artefacts | Auto-written under `results/<mode>/<exp_name>/` | **Auto-generated** by `python main.py` |
+| `offline_workspace*.pkl` | Calibration features, scaler, residuals and covariances, shared by all runs | `results/offline_workspace/` | **Auto-generated** by `python main.py`; delete it if you regenerate the calibration pkl |
+| `gt_collisions_cache.pkl`, `VAL_gt_collisions_cache.pkl` | Ground-truth collision cache (depends only on the data) | **Repo root** | **Auto-generated** by `python main.py`; delete them if you regenerate the extraction pkls |
 | `visualizations/input/test_results.pkl` | Collision-case visualiser | `visualizations/input/` | Copy `results/<mode>/<exp_name>/test_results.pkl` here after a run |
 
 ---
