@@ -113,7 +113,7 @@ pipeline_flags:
 
   # collision_only: true  -> skip training/inference, re-run only Phase 5 (FCL on existing bundle)
   #                 false -> full pipeline
-  collision_only: true
+  collision_only: false
 
   # test_bundle_path: path to the .pkl bundle saved by a previous run
   #   (used only with collision_only: true; leave "" to auto-detect inside exp_dir)
