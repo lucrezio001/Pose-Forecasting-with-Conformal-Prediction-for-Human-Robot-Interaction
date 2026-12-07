@@ -56,23 +56,18 @@ Phase 5    evaluate_fcl.py (test)  (FCL collision check on test set)
 │   ├── input/                        # Place test_results.pkl here
 │   └── output/                       # Rendered cases
 │
-│
-│ === Original CHICO upstream (untouched) ===
-├── models/
-├── utils/
-├── utils_chico/
-├── checkpoints/
-├── data/
-├── images/
-├── main_teacher.ipynb
-└── main_student.ipynb
+│ === From the original CHICO repository (only what the pipeline uses) ===
+├── models/SeSGCN_teacher.py          # SeS-GCN teacher network
+├── checkpoints/chico/chico_3d_25frames_Teacher  # its CHICO weights (10 -> 25 frames)
+├── utils_chico/data_utils.py         # CHICO action lists
+└── data/CHICO/dataset/               # put the raw CHICO dataset here
 ```
 
 ---
 
 ## Requirements & setup
 
-Python 3.10+. Install dependencies with [uv](https://github.com/astral-sh/uv):
+Python 3.11 (see `.python-version`). Install dependencies with [uv](https://github.com/astral-sh/uv):
 
 ```bash
 uv sync
@@ -86,10 +81,10 @@ GPU note: XGBoost (`device: "cuda"`), TabPFN, TabICLv2, and RealMLP all use CUDA
 
 | Artefact | Needed for | Where to put it | How to obtain |
 |---|---|---|---|
-| Raw CHICO `.pkl` per-action files | `extract_chico_preds.py` and the two notebooks | `data/CHICO/dataset/<subject>/...` | [OneDrive link](https://univr-my.sharepoint.com/:f:/g/personal/federico_cunico_univr_it/Eh3Mau4d7WpLpP06TsMimzABKD344Bmy3xFFk473QlPrhA?e=rwLhhV) |
-| SeS-GCN Teacher checkpoint `chico_3d_25frames_Teacher` | `extract_chico_preds.py` and notebooks | `checkpoints/chico/chico_3d_25frames_Teacher` (+ masks under `checkpoints/chico/masks/`) | Upstream CHICO release |
-| `chico_calib_extraction.pkl` (~433 MB, ~8 400 clips) | Pipeline calibration / validation (`config.yaml` → `val_data`) | **Repo root** | `python pipeline/extract_chico_preds.py` with subjects `['S00', 'S04']` and `OUTPUT_FILE='chico_calib_extraction.pkl'` |
-| `chico_extraction.pkl` (~879 MB, ~61 034 clips) | Pipeline test data (`config.yaml` → `test_data`) | **Repo root** | `python pipeline/extract_chico_preds.py` with the test-split subjects and `OUTPUT_FILE='chico_extraction.pkl'` |
+| Raw CHICO `.pkl` per-action files | `extract_chico_preds.py` | `data/CHICO/dataset/<subject>/...` | [OneDrive link](https://univr-my.sharepoint.com/:f:/g/personal/federico_cunico_univr_it/Eh3Mau4d7WpLpP06TsMimzABKD344Bmy3xFFk473QlPrhA?e=rwLhhV) |
+| SeS-GCN Teacher checkpoint `chico_3d_25frames_Teacher` | `extract_chico_preds.py` | `checkpoints/chico/chico_3d_25frames_Teacher` | Included (from the upstream CHICO release) |
+| `chico_calib_extraction.pkl` (~433 MB, ~8 400 clips) | Pipeline calibration / validation (`config.yaml` → `val_data`) | **Repo root** | `python pipeline/extract_chico_preds.py --split calib` (subjects S00, S04) |
+| `chico_extraction.pkl` (~879 MB, ~61 034 clips) | Pipeline test data (`config.yaml` → `test_data`) | **Repo root** | `python pipeline/extract_chico_preds.py --split test` (subjects S02, S03, S18, S19) |
 | `offline_workspace*.pkl`, `scores_and_diags*.pkl`, `trained_regressors.pkl`, `val_results_bundle.pkl`, `test_results.pkl`, `*gt_collisions_cache.pkl` | Internal pipeline artefacts | Auto-written under `results/<mode>/<exp_name>/` | **Auto-generated** by `python main.py` |
 | `visualizations/input/test_results.pkl` | Collision-case visualiser | `visualizations/input/` | Copy `results/<mode>/<exp_name>/test_results.pkl` here after a run |
 
@@ -99,11 +94,12 @@ GPU note: XGBoost (`device: "cuda"`), TabPFN, TabICLv2, and RealMLP all use CUDA
 
 ### Preprocessing (once, or when switching calibration/test split)
 
-```bash
-python pipeline/extract_chico_preds.py
-```
+Run from the repository root:
 
-Edit `SUBJECTS` and `OUTPUT_FILE` at the top of the script to switch between calibration and test splits.
+```bash
+python pipeline/extract_chico_preds.py --split calib   # -> chico_calib_extraction.pkl
+python pipeline/extract_chico_preds.py --split test    # -> chico_extraction.pkl
+```
 
 ### Main pipeline
 
@@ -150,36 +146,14 @@ uv run visualizations/visualize_collision_cases.py --tau 0.07 --max_cases 5
 
 ---
 
-## Original CHICO paper
+## Credits
 
-<h3 align="center">European Conference on Computer Vision 2022</h3>
-<h1 align="center">Pose Forecasting in Industrial Human-Robot Collaboration</h1>
-
-<div align="center">
-Alessio Sampieri, Guido D'Amely, Andrea Avogaro, Federico Cunico, Geri Skenderi, Francesco Setti, Marco Cristani, and Fabio Galasso.
-</div>
-
-<h2 align="center">Abstract</h2>
-<div align="center">
-<p>
-Pushing back the frontiers of collaborative robots in industrial environments, we propose a new Separable-Sparse Graph Convolutional Network (SeS-GCN) for pose forecasting. For the first time, SeS-GCN bottlenecks the interaction of the spatial, temporal and channel-wise dimensions in GCNs, and it learns sparse adjacency matrices by a teacher-student framework.
-Compared to the state-of-the-art, it only uses 1.72% of the parameters and it is ~4 times faster, while still performing comparably in forecasting accuracy on Human3.6M at 1 second in the future, which enables cobots to be aware of human operators.
-As a second contribution, we present a new benchmark of Cobots and Humans in Industrial COllaboration (CHICO).
-CHICO includes multi-view videos, 3D poses and trajectories of 20 human operators and cobots, engaging in 7 realistic industrial actions. Additionally, it reports 226 genuine collisions, taking place during the human-cobot interaction.
-We test SeS-GCN on CHICO for two important perception tasks in robotics: human pose forecasting, where it reaches an average error of 85.3 mm (MPJPE) at 1.00 sec in the future with a run time of 2.3 msec, and collision detection, by comparing the forecasted human motion with the known cobot motion, obtaining an F1-score of 0.64.
-</p>
-</div>
-
-![](images/Teaser_HRC.png)
-
-<h3 align="center">
-<b>Read the <a href="https://arxiv.org/abs/2208.07308">Paper</a>!</b>
-</h3>
-
-<h3 align="center">
-<b>Download the dataset <a href="https://univr-my.sharepoint.com/:f:/g/personal/federico_cunico_univr_it/Eh3Mau4d7WpLpP06TsMimzABKD344Bmy3xFFk473QlPrhA?e=rwLhhV">here</a>!</b>
-</h3>
-
-<h3 align="center">
-<b>Watch the <a href="https://youtu.be/BacKk_5XwQE">Video</a>!</b>
-</h3>
+The pose forecaster (SeS-GCN), its CHICO weights and the CHICO dataset come from
+*Pose Forecasting in Industrial Human-Robot Collaboration*, A. Sampieri, G. D'Amely,
+A. Avogaro, F. Cunico, G. Skenderi, F. Setti, M. Cristani, F. Galasso, ECCV 2022
+([paper](https://arxiv.org/abs/2208.07308), [code](https://github.com/AlessioSam/CHICO-PoseForecasting),
+[dataset](https://univr-my.sharepoint.com/:f:/g/personal/federico_cunico_univr_it/Eh3Mau4d7WpLpP06TsMimzABKD344Bmy3xFFk473QlPrhA?e=rwLhhV),
+[video](https://youtu.be/BacKk_5XwQE)).
+This repository keeps only the parts of that code used by the conformal pipeline; the SeS-GCN
+training notebooks, the student model and the Human3.6M checkpoints are available in the original
+repository.
