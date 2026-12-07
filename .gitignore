@@ -1,3 +1,5 @@
 scratchpad/*
 .venv/*
 .claude/*
+__pycache__/
+*.pyc
