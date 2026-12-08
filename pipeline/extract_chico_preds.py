@@ -1,4 +1,10 @@
-"""extract_chico_preds. Preprocessing script. Runs the SeS-GCN teacher model to extract pose predictions."""
+"""extract_chico_preds. Preprocessing script. Runs the SeS-GCN teacher model to extract pose predictions.
+
+Usage (from the repository root):
+    python pipeline/extract_chico_preds.py --split calib   # -> chico_calib_extraction.pkl
+    python pipeline/extract_chico_preds.py --split test    # -> chico_extraction.pkl
+"""
+import argparse
 import os
 import sys
 
@@ -20,7 +26,11 @@ from utils_chico.data_utils import normal_actions, abnorm_actions
 # --- CONFIGURATION ---
 DATA_PATH = r'data/CHICO/dataset'
 CKPT_PATH = r'checkpoints/chico/chico_3d_25frames_Teacher'
-OUTPUT_FILE = 'chico_calib_extraction.pkl'  # switch to 'chico_extraction.pkl' for the test split
+# split -> (subjects, output file); file names match config.yaml (val_data / test_data)
+SPLITS = {
+    'calib': (['S00', 'S04'], 'chico_calib_extraction.pkl'),
+    'test':  (['S02', 'S03', 'S18', 'S19'], 'chico_extraction.pkl'),
+}
 
 IN_FRAMES = 10
 OUT_FRAMES = 25
@@ -28,14 +38,14 @@ JOINTS = 15
 
 # 1. CUSTOM DATASET (extracts Human + Robot sliding windows)
 class ChicoExtractionDataset(Dataset):
-    def __init__(self, data_path, input_tf=10, output_tf=25, win_stride=1):
+    def __init__(self, data_path, subjects, input_tf=10, output_tf=25, win_stride=1):
         self.data_path = data_path
         self.in_tf = input_tf
         self.out_tf = output_tf
         self.win_size = input_tf + output_tf
         self.win_stride = win_stride
 
-        self.subjects = ['S00', 'S04']  # switch to ['S02', 'S03', 'S18', 'S19'] for the test split
+        self.subjects = subjects
         self.actions = normal_actions + abnorm_actions
 
         print("Building extraction dataset...")
@@ -47,9 +57,11 @@ class ChicoExtractionDataset(Dataset):
         for subject in self.subjects:
             sub_path = os.path.join(self.data_path, subject)
             if not os.path.exists(sub_path):
-                continue
+                raise FileNotFoundError(f"CHICO subject folder not found: {sub_path}")
 
-            sub_actions_paths = [os.path.join(sub_path, act) for act in os.listdir(sub_path) if act in self.actions]
+            # sorted: os.listdir order depends on the filesystem, and the clip order
+            # determines the seeded train/val split of the calibration set
+            sub_actions_paths = [os.path.join(sub_path, act) for act in sorted(os.listdir(sub_path)) if act in self.actions]
             for act_path in sub_actions_paths:
                 with open(act_path, 'rb') as f:
                     all_data = pk.load(f)
@@ -79,7 +91,8 @@ class ChicoExtractionDataset(Dataset):
 
 
 # 2. MAIN EXTRACTION FUNCTION
-def main():
+def main(split):
+    subjects, output_file = SPLITS[split]
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     print(f"Using device: {device}")
 
@@ -93,7 +106,7 @@ def main():
     model.load_state_dict(torch.load(CKPT_PATH, map_location=device))
     model.eval()
 
-    dataset = ChicoExtractionDataset(DATA_PATH)
+    dataset = ChicoExtractionDataset(DATA_PATH, subjects)
     loader = DataLoader(dataset, batch_size=256, shuffle=False, num_workers=0)
 
     all_preds = []
@@ -129,11 +142,14 @@ def main():
         'targets_robot': np.concatenate(all_targets_r, axis=0)   # (N_clips, 25, 9, 3)
     }
 
-    print(f"Saving to {OUTPUT_FILE}...")
-    with open(OUTPUT_FILE, 'wb') as f:
+    print(f"Saving to {output_file}...")
+    with open(output_file, 'wb') as f:
         pk.dump(final_dict, f)
 
     print(f"Done. Saved {final_dict['preds'].shape[0]} clips.")
 
 if __name__ == "__main__":
-    main()
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--split", choices=sorted(SPLITS), required=True,
+                    help="calib: subjects S00, S04; test: S02, S03, S18, S19")
+    main(ap.parse_args().split)

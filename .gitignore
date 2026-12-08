@@ -1,3 +1,18 @@
 scratchpad/*
 .venv/*
 .claude/*
+__pycache__/
+*.pyc
+
+# data and pipeline outputs (regenerated, see README)
+/chico_calib_extraction.pkl
+/chico_extraction.pkl
+/gt_collisions_cache.pkl
+/VAL_gt_collisions_cache.pkl
+data/CHICO/dataset/*
+!data/CHICO/dataset/.gitkeep
+results/offline_workspace/
+results/single_experiment/
+results/batch_experiments/
+visualizations/input/
+visualizations/output/
